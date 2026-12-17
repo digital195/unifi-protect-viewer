@@ -64,6 +64,18 @@ const menuMock = {
   },
 };
 
+let certPolicyCalls = [];
+const tlsMock = {
+  installCertificatePolicy: (sess, getProfiles, getLogger) => {
+    certPolicyCalls.push({ sess, getProfiles, getLogger });
+    callOrder.push('installCertificatePolicy');
+  },
+};
+
+const storeMock = {
+  getProfiles: () => [{ id: 'p1', url: 'https://192.168.1.1/protect/dashboard' }],
+};
+
 const originalLoad = Module._load;
 
 function installMocks() {
@@ -72,6 +84,8 @@ function installMocks() {
     if (request === './ipc') return ipcMock;
     if (request === './window') return windowMock;
     if (request === './menu') return menuMock;
+    if (request === './tls') return tlsMock;
+    if (request === './store') return storeMock;
     if (request === 'electron-reloader') throw new Error('not available');
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -135,34 +149,16 @@ describe('app.js – startup side effects', () => {
     delete require.cache[require.resolve('../../src/main/app')];
   });
 
-  test('commandLine.appendSwitch is called with "ignore-certificate-errors"', () => {
+  test('never disables certificate verification app-wide (no ignore-certificate-errors)', () => {
     const calls = [];
     require('../helpers/mock-electron').electronMock.app.commandLine.appendSwitch = (key, val) => {
       calls.push({ key, val });
     };
     requireFreshApp();
     assert.ok(
-      calls.some((c) => c.key === 'ignore-certificate-errors'),
-      'appendSwitch must be called with "ignore-certificate-errors"',
+      !calls.some((c) => c.key === 'ignore-certificate-errors'),
+      'ignore-certificate-errors must not be appended',
     );
-  });
-
-  test('commandLine.appendSwitch is called exactly once', () => {
-    let callCount = 0;
-    require('../helpers/mock-electron').electronMock.app.commandLine.appendSwitch = () => {
-      callCount++;
-    };
-    requireFreshApp();
-    assert.strictEqual(callCount, 1, 'appendSwitch must be called exactly once');
-  });
-
-  test('appendSwitch: value is exactly "true"', () => {
-    const calls = [];
-    require('../helpers/mock-electron').electronMock.app.commandLine.appendSwitch = (key, val) => {
-      calls.push({ key, val });
-    };
-    requireFreshApp();
-    assert.strictEqual(calls[0].val, 'true');
   });
 
   test('application menu is installed via menu.js, not suppressed with null', async () => {
@@ -251,6 +247,28 @@ describe('app.js – whenReady call order', () => {
     );
     const logger = menuGetLogger();
     assert.ok(logger && typeof logger.log === 'function', 'logger must exist at menu install');
+  });
+
+  test('installs the scoped certificate policy on the default session', async () => {
+    certPolicyCalls = [];
+    requireFreshApp();
+    await new Promise((r) => setImmediate(r));
+
+    assert.strictEqual(certPolicyCalls.length, 1);
+    const { session } = require('../helpers/mock-electron').electronMock;
+    assert.strictEqual(certPolicyCalls[0].sess, session.defaultSession);
+    assert.deepStrictEqual(certPolicyCalls[0].getProfiles(), storeMock.getProfiles());
+    assert.strictEqual(typeof certPolicyCalls[0].getLogger, 'function');
+  });
+
+  test('certificate policy is installed BEFORE the first window is created', async () => {
+    requireFreshApp();
+    await new Promise((r) => setImmediate(r));
+
+    const policyIdx = callOrder.indexOf('installCertificatePolicy');
+    const windowIdx = callOrder.indexOf('createMainWindow');
+    assert.ok(policyIdx !== -1 && windowIdx !== -1);
+    assert.ok(policyIdx < windowIdx, 'TLS policy must be in place before any page loads');
   });
 });
 

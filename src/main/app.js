@@ -6,16 +6,19 @@
  *              handlers, and creates the main window.
  */
 
-const { app } = require('electron');
+const { app, session } = require('electron');
 const { registerIpcHandlers } = require('./ipc');
 const { installApplicationMenu } = require('./menu');
 const { createMainWindow } = require('./window');
 const { createLogger, LOG_SOURCE_APP } = require('./logger');
 const { parseCliArgs } = require('./cli');
+const { installCertificatePolicy } = require('./tls');
+const store = require('./store');
 
 // ── Certificate handling ──────────────────────────────────────────────────────
-// Unifi Protect commonly uses self-signed certificates, so we skip TLS errors.
-app.commandLine.appendSwitch('ignore-certificate-errors', 'true');
+// Unifi Protect commonly uses self-signed certificates. Instead of disabling TLS
+// verification app-wide, certificate errors are tolerated only for the hosts of
+// the configured profiles (see tls.js – installed once the app is ready).
 
 // ── App lifecycle ─────────────────────────────────────────────────────────────
 
@@ -38,6 +41,9 @@ app.whenReady().then(async () => {
   // Without a menu those key equivalents have no handler on macOS. The template is
   // minimal (Edit only) so the kiosk UI stays free of menu chrome.
   installApplicationMenu(getLogger);
+
+  // Scoped TLS policy – must be in place before the first page load.
+  installCertificatePolicy(session.defaultSession, () => store.getProfiles(), getLogger);
 
   // Parse CLI startup arguments (runtime-only overrides, not persisted to store)
   const cliArgs = parseCliArgs();

@@ -324,8 +324,20 @@ const screen = {
 
 // ── Electron module object ────────────────────────────────────────────────────
 
+// ── session mock ──────────────────────────────────────────────────────────────
+
+const session = {
+  defaultSession: {
+    _certificateVerifyProc: null,
+    setCertificateVerifyProc: (proc) => {
+      session.defaultSession._certificateVerifyProc = proc;
+    },
+  },
+};
+
 const electronMock = {
   app,
+  session,
   BrowserWindow,
   Menu,
   Tray,
