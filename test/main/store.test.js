@@ -831,3 +831,130 @@ describe('store.js – getStartupSettings / setStartupSettings', () => {
     assert.strictEqual(store.getStartupSettings().displayIndex, 0);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PASSWORD ENCRYPTION AT REST (safeStorage)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('store.js – password encryption at rest', () => {
+  const credentials = require('../../src/main/credentials');
+  const P = (id, password) => ({
+    id,
+    name: id,
+    url: `https://${id}.lan/protect`,
+    username: 'u',
+    password,
+  });
+  let available;
+
+  function fakeSafeStorage() {
+    return {
+      isEncryptionAvailable: () => available,
+      encryptString: (s) => Buffer.from(`ENC(${s})`, 'utf8'),
+      decryptString: (buf) => {
+        const s = buf.toString('utf8');
+        if (!s.startsWith('ENC(')) throw new Error('bad');
+        return s.slice(4, -1);
+      },
+    };
+  }
+  const rawProfiles = () => mockStoreInstance.get('profiles');
+
+  beforeEach(() => {
+    buildConfigContent = null;
+    delete process.env.UPV_PORTABLE;
+    delete process.env.UPV_ENCRYPTION_KEY;
+    available = true;
+    installMocks();
+    credentials._setSafeStorage(fakeSafeStorage());
+  });
+
+  afterEach(() => {
+    uninstallMocks();
+    credentials._setSafeStorage(undefined);
+    delete require.cache[require.resolve('../../src/main/store')];
+  });
+
+  test('saveProfiles stores ciphertext, getProfiles returns plaintext', () => {
+    const store = requireFreshStore();
+    store.saveProfiles([P('a', 's3cret'), P('b', '')]);
+    const raw = rawProfiles();
+    assert.ok(raw[0].password.startsWith(credentials.ENC_PREFIX));
+    assert.ok(!JSON.stringify(raw).includes('s3cret'), 'no plaintext password at rest');
+    assert.strictEqual(raw[1].password, '');
+    assert.deepStrictEqual(store.getProfiles(), [P('a', 's3cret'), P('b', '')]);
+  });
+
+  test('existing plaintext passwords are migrated on first read', () => {
+    mockStoreInstance._seed({ profiles: [P('a', 'legacy')] });
+    const store = requireFreshStore();
+    assert.strictEqual(store.getProfiles()[0].password, 'legacy');
+    assert.ok(credentials.isEncrypted(rawProfiles()[0].password));
+    assert.ok(!JSON.stringify(rawProfiles()).includes('legacy'));
+  });
+
+  test('legacy single-config migration ends up encrypted', () => {
+    mockStoreInstance._seed({
+      config: { url: 'https://x/protect', username: 'u', password: 'old' },
+    });
+    const store = requireFreshStore();
+    assert.strictEqual(store.getProfiles()[0].password, 'old');
+    assert.ok(credentials.isEncrypted(rawProfiles()[0].password));
+  });
+
+  test('getConfig / getActiveProfile return the decrypted password', () => {
+    const store = requireFreshStore();
+    store.saveProfiles([P('a', 's3cret')]);
+    store.setActiveProfileId('a');
+    assert.strictEqual(store.getConfig().password, 's3cret');
+    assert.strictEqual(store.getActiveProfile().password, 's3cret');
+  });
+
+  test('saveConfig encrypts the updated password', () => {
+    const store = requireFreshStore();
+    store.saveProfiles([P('a', 'one')]);
+    store.setActiveProfileId('a');
+    store.saveConfig({ password: 'two' });
+    assert.ok(credentials.isEncrypted(rawProfiles()[0].password));
+    assert.strictEqual(store.getConfig().password, 'two');
+  });
+
+  test('changing a password replaces the ciphertext', () => {
+    const store = requireFreshStore();
+    store.saveProfiles([P('a', 'one')]);
+    const first = rawProfiles()[0].password;
+    store.saveProfiles([P('a', 'two')]);
+    assert.notStrictEqual(rawProfiles()[0].password, first);
+    assert.strictEqual(store.getProfiles()[0].password, 'two');
+  });
+
+  test('an undecryptable stored password is not wiped by saving ""', () => {
+    const store = requireFreshStore();
+    store.saveProfiles([P('a', 's3cret')]);
+    const cipher = rawProfiles()[0].password;
+    available = false; // e.g. keyring locked
+    const seen = store.getProfiles();
+    assert.strictEqual(seen[0].password, '');
+    store.saveProfiles([{ ...seen[0], name: 'renamed' }]);
+    assert.strictEqual(rawProfiles()[0].password, cipher);
+    assert.strictEqual(rawProfiles()[0].name, 'renamed');
+    available = true;
+    assert.strictEqual(store.getProfiles()[0].password, 's3cret');
+  });
+
+  test('encryption unavailable: behaves as before (plaintext)', () => {
+    available = false;
+    const store = requireFreshStore();
+    store.saveProfiles([P('a', 'plain')]);
+    assert.strictEqual(rawProfiles()[0].password, 'plain');
+    assert.strictEqual(store.getProfiles()[0].password, 'plain');
+  });
+
+  test('portable builds keep their own store encryption (no safeStorage)', () => {
+    buildConfigContent = { portable: true, encryptionKey: 'k' };
+    const store = requireFreshStore();
+    store.saveProfiles([P('a', 'portable-pw')]);
+    assert.strictEqual(rawProfiles()[0].password, 'portable-pw');
+    assert.strictEqual(store.getProfiles()[0].password, 'portable-pw');
+  });
+});

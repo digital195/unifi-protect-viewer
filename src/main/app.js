@@ -46,6 +46,10 @@ app.whenReady().then(async () => {
   }
 
   registerIpcHandlers(getLogger);
+  _logger.log(
+    LOG_SOURCE_APP,
+    `password encryption: ${require('./credentials').describeEncryption()}`,
+  );
   await createMainWindow(cliArgs);
 
   // macOS: re-create the window when the dock icon is clicked and no windows exist.
