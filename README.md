@@ -10,7 +10,7 @@ A clean Electron app that auto-logs into your Unifi Protect instance and present
 
 ## Features
 
-- 🔐 **Auto-login** — credentials are stored securely and used on every start
+- 🔐 **Auto-login** — passwords are encrypted at rest with the OS credential store and used on every start
 - 🖥️ **Fullscreen liveview** — all Unifi UI chrome is hidden automatically
 - 📋 **Multiple profiles** — save any number of NVRs or dashboards and switch between them instantly
 - ⚙️ **In-app configuration** — edit settings at any time without restarting (`F10` or tray menu)
@@ -343,6 +343,24 @@ When `UPV_PORTABLE=true`, the config is stored in a `store/` directory next to t
 > ⚠️ Set a strong `UPV_ENCRYPTION_KEY` before distributing portable builds.
 
 Window size/position is **not** persisted in portable mode.
+
+---
+
+## Password Storage
+
+In standard builds, profile passwords are encrypted at rest with Electron's [`safeStorage`](https://www.electronjs.org/docs/latest/api/safe-storage), which uses the operating system's credential store:
+
+| Platform | Protection                                                              |
+| -------- | ----------------------------------------------------------------------- |
+| Windows  | DPAPI – bound to your Windows user account                              |
+| macOS    | Encryption key held in the Keychain                                     |
+| Linux    | GNOME Keyring / KWallet (libsecret) – requires a running secret service |
+
+Existing plaintext passwords are encrypted automatically on the first start after updating. The encryption status is written to the log (`password encryption: …`).
+
+- **Linux without a secret service** (e.g. a minimal kiosk image): encryption is unavailable and passwords stay in plaintext, as before. Install and unlock GNOME Keyring or KWallet to enable it.
+- **Copied config / different user or machine:** encrypted passwords cannot be decrypted elsewhere. Re-enter the password on the configuration page.
+- **Portable builds** keep using their build-time `UPV_ENCRYPTION_KEY` store encryption, because OS-bound keys would make the store unreadable on the next machine.
 
 ---
 

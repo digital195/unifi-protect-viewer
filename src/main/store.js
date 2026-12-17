@@ -19,6 +19,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const Store = require('electron-store');
+const credentials = require('./credentials');
 
 // ── Portable detection ────────────────────────────────────────────────────────
 
@@ -83,15 +84,74 @@ function migrateIfNeeded() {
 
 // ── Profiles ──────────────────────────────────────────────────────────────────
 
-/** Returns all saved profiles (array). */
-function getProfiles() {
-  migrateIfNeeded();
-  return store.get('profiles', []);
+// ── Password encryption ───────────────────────────────────────────────────────
+// Standard builds keep profile passwords encrypted at rest via Electron safeStorage
+// (DPAPI / Keychain / libsecret – see credentials.js). Callers always see plaintext.
+//
+// Portable builds are exempt: safeStorage keys are bound to the OS user/machine,
+// which would make a portable store unreadable on the next machine. Portable
+// stores keep their existing build-time electron-store encryption.
+
+function usesSafeStorage() {
+  return !isPortable;
 }
 
-/** Persists the profiles array. */
+/** Encrypts any plaintext passwords still in the store (one-time migration). */
+function encryptStoredPasswordsIfNeeded(raw) {
+  if (!usesSafeStorage() || !credentials.canEncrypt()) return raw;
+  const needsMigration = raw.some(
+    (p) =>
+      p && typeof p.password === 'string' && p.password && !credentials.isEncrypted(p.password),
+  );
+  if (!needsMigration) return raw;
+  const migrated = raw.map((p) =>
+    p ? { ...p, password: credentials.encryptPassword(p.password) } : p,
+  );
+  store.set('profiles', migrated);
+  return migrated;
+}
+
+/** Returns all saved profiles (array), with passwords decrypted. */
+function getProfiles() {
+  migrateIfNeeded();
+  const raw = encryptStoredPasswordsIfNeeded(store.get('profiles', []));
+  if (!usesSafeStorage()) return raw;
+  return raw.map((p) => (p ? { ...p, password: credentials.decryptPassword(p.password) } : p));
+}
+
+/**
+ * Persists the profiles array, encrypting passwords.
+ * An empty incoming password never overwrites a stored encrypted password that
+ * could not be decrypted (e.g. secret service temporarily unavailable) – the
+ * renderer only ever saw '' for it, so '' does not mean "cleared".
+ */
 function saveProfiles(profiles) {
-  store.set('profiles', profiles);
+  if (!usesSafeStorage() || !Array.isArray(profiles)) {
+    store.set('profiles', profiles);
+    return;
+  }
+  const storedById = new Map(
+    store
+      .get('profiles', [])
+      .filter((p) => p && p.id !== undefined)
+      .map((p) => [p.id, p]),
+  );
+  store.set(
+    'profiles',
+    profiles.map((p) => {
+      if (!p) return p;
+      const stored = storedById.get(p.id);
+      if (
+        !p.password &&
+        stored &&
+        credentials.isEncrypted(stored.password) &&
+        credentials.decryptPassword(stored.password) === ''
+      ) {
+        return { ...p, password: stored.password };
+      }
+      return { ...p, password: credentials.encryptPassword(p.password) };
+    }),
+  );
 }
 
 /** Returns the active profile ID or undefined. */
