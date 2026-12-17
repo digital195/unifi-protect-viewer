@@ -35,7 +35,8 @@ const preloadSource = fs.readFileSync(path.resolve(__dirname, '../../src/js/prel
 
 function buildDomMock() {
   return {
-    URL: 'https://cam.local/protect/dashboard',
+    // Local app page – the electronAPI bridge is only exposed on file: pages
+    URL: 'file:///app/resources/app.asar/src/html/config.html',
     getElementById: () => null,
     createElement: (tag) => ({
       id: '',
