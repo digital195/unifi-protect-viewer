@@ -9,6 +9,7 @@ const { ipcMain, BrowserWindow, shell, screen } = require('electron');
 const path = require('node:path');
 const store = require('./store');
 const { LOG_IPC_CHANNEL, LOG_SOURCE_WINDOW, LOG_SOURCE_APP } = require('./logger');
+const { isLocalAppSender, isSafeExternalUrl, originOf, localPagesOnly } = require('./ipc-guard');
 
 // Main → renderer push channel. The window fullscreen state is an OS state that the
 // renderer cannot observe (document.fullscreenElement stays null for an Electron
@@ -40,8 +41,21 @@ function onConfigSave(_event, config) {
   store.saveConfig(config);
 }
 
-async function onConfigLoad() {
-  return store.getConfig();
+/**
+ * Returns the active profile. The password is only released to the app's own
+ * pages and to a page on the profile's own origin (the preload's auto-login);
+ * any other origin gets the profile without credentials.
+ * @param {Electron.IpcMainInvokeEvent} event
+ */
+async function onConfigLoad(event) {
+  const config = store.getConfig();
+  if (!config) return config;
+  if (isLocalAppSender(event)) return config;
+  const senderUrl = event && event.senderFrame && event.senderFrame.url;
+  const senderOrigin = originOf(senderUrl);
+  if (senderOrigin && senderOrigin === originOf(config.url)) return config;
+  const { password: _password, ...withoutPassword } = config;
+  return withoutPassword;
 }
 
 function onOpenConfig(event) {
@@ -50,14 +64,22 @@ function onOpenConfig(event) {
 }
 
 function onOpenExternal(_event, url) {
+  // https only – never hand file:, smb:, custom protocol handlers etc. to the OS
+  if (!isSafeExternalUrl(url)) {
+    const logger = _getLogger && _getLogger();
+    if (logger) logger.log(LOG_SOURCE_APP, `blocked openExternal for non-https URL: ${url}`);
+    return;
+  }
   shell.openExternal(url);
 }
 
 // ── getLogger reference (set during registerIpcHandlers) ─────────────────────
 let _getLogger = null;
 
-function onOpenLogFile(_event, logPath) {
-  const resolvedPath = logPath || (_getLogger && _getLogger() && _getLogger().getLogPath());
+function onOpenLogFile() {
+  // The path is never taken from the renderer – shell.openPath would open (and on
+  // Windows execute) whatever it is given.
+  const resolvedPath = _getLogger && _getLogger() && _getLogger().getLogPath();
   if (resolvedPath) shell.openPath(resolvedPath);
 }
 
@@ -234,31 +256,48 @@ function registerFullscreenWatcher(win) {
 
 // ── Registration ──────────────────────────────────────────────────────────────
 
+// Channels the preload uses on the remote Unifi Protect page (liveview automation,
+// hotkeys, logging). Everything else is reserved for the app's own local pages.
+const REMOTE_ALLOWED_CHANNELS = new Set([
+  'restart',
+  'switchNextProfile',
+  'toggleFullscreen',
+  LOG_IPC_CHANNEL,
+  'configLoad',
+  'fullscreenGet',
+]);
+
 function registerIpcHandlers(getLogger) {
   _getLogger = getLogger || null;
-  ipcMain.on('reset', onReset);
-  ipcMain.on('restart', onRestart);
-  ipcMain.on('configSave', onConfigSave);
-  ipcMain.on('openConfig', onOpenConfig);
-  ipcMain.on('openExternal', onOpenExternal);
-  ipcMain.on('openLogFile', onOpenLogFile);
-  ipcMain.on('openDevTools', onOpenDevTools);
-  ipcMain.on('toggleFullscreen', onToggleFullscreen);
-  ipcMain.on('profilesSave', onProfilesSave);
-  ipcMain.on('activeProfileSet', onActiveProfileSet);
-  ipcMain.on('startupProfileSet', onStartupProfileSet);
-  ipcMain.on('startupSettingsSet', onStartupSettingsSet);
-  ipcMain.on('switchNextProfile', onSwitchNextProfile);
-  ipcMain.on('launchProfile', onLaunchProfile);
-  ipcMain.on(LOG_IPC_CHANNEL, makeWindowLogHandler(getLogger));
 
-  ipcMain.handle('configLoad', onConfigLoad);
-  ipcMain.handle('profilesLoad', onProfilesLoad);
-  ipcMain.handle('activeProfileGet', onActiveProfileGet);
-  ipcMain.handle('startupProfileGet', onStartupProfileGet);
-  ipcMain.handle('startupSettingsGet', onStartupSettingsGet);
-  ipcMain.handle('displaysGet', onDisplaysGet);
-  ipcMain.handle('fullscreenGet', onFullscreenGet);
+  const guard = (channel, handler) =>
+    REMOTE_ALLOWED_CHANNELS.has(channel) ? handler : localPagesOnly(channel, handler, getLogger);
+  const on = (channel, handler) => ipcMain.on(channel, guard(channel, handler));
+  const handle = (channel, handler) => ipcMain.handle(channel, guard(channel, handler));
+
+  on('reset', onReset);
+  on('restart', onRestart);
+  on('configSave', onConfigSave);
+  on('openConfig', onOpenConfig);
+  on('openExternal', onOpenExternal);
+  on('openLogFile', onOpenLogFile);
+  on('openDevTools', onOpenDevTools);
+  on('toggleFullscreen', onToggleFullscreen);
+  on('profilesSave', onProfilesSave);
+  on('activeProfileSet', onActiveProfileSet);
+  on('startupProfileSet', onStartupProfileSet);
+  on('startupSettingsSet', onStartupSettingsSet);
+  on('switchNextProfile', onSwitchNextProfile);
+  on('launchProfile', onLaunchProfile);
+  on(LOG_IPC_CHANNEL, makeWindowLogHandler(getLogger));
+
+  handle('configLoad', onConfigLoad);
+  handle('profilesLoad', onProfilesLoad);
+  handle('activeProfileGet', onActiveProfileGet);
+  handle('startupProfileGet', onStartupProfileGet);
+  handle('startupSettingsGet', onStartupSettingsGet);
+  handle('displaysGet', onDisplaysGet);
+  handle('fullscreenGet', onFullscreenGet);
 }
 
 module.exports = {

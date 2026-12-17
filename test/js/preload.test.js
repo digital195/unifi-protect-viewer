@@ -30,9 +30,13 @@ const preloadSource = fs.readFileSync(path.resolve(__dirname, '../../src/js/prel
 
 // ── DOM mock builder ──────────────────────────────────────────────────────────
 
-function buildDomMock() {
+// The bridge is only exposed on the app's own local pages (file:).
+const LOCAL_PAGE_URL = 'file:///app/resources/app.asar/src/html/config.html';
+const REMOTE_PAGE_URL = 'https://cam.local/protect/dashboard';
+
+function buildDomMock(url = LOCAL_PAGE_URL) {
   return {
-    URL: 'https://cam.local/protect/dashboard',
+    URL: url,
     getElementById: () => null,
     createElement: (tag) => ({
       id: '',
@@ -59,7 +63,7 @@ function buildDomMock() {
  * Executes preload.js in an isolated sandbox with mocked Electron IPC.
  * @param {*} invokeReturnValue - resolved value returned by ipcRenderer.invoke
  */
-function runPreloadInSandbox(invokeReturnValue = undefined) {
+function runPreloadInSandbox(invokeReturnValue = undefined, pageUrl = LOCAL_PAGE_URL) {
   const sentMessages = [];
   const invokedMessages = [];
   const onHandlers = [];
@@ -93,7 +97,7 @@ function runPreloadInSandbox(invokeReturnValue = undefined) {
         if (event === 'keydown') keydownListeners.push(handler);
       },
     },
-    document: buildDomMock(),
+    document: buildDomMock(pageUrl),
     localStorage: { getItem: () => null },
     location: { reload: () => {} },
     setTimeout: () => {},
@@ -129,6 +133,36 @@ function runPreloadInSandbox(invokeReturnValue = undefined) {
 // ─────────────────────────────────────────────────────────────────────────────
 // API SURFACE CONTRACT
 // ─────────────────────────────────────────────────────────────────────────────
+
+describe('preload.js – bridge exposure is limited to local pages', () => {
+  test('remote Unifi Protect page: electronAPI is NOT exposed', () => {
+    const { exposed } = runPreloadInSandbox(undefined, REMOTE_PAGE_URL);
+    assert.strictEqual(exposed.electronAPI, undefined);
+    assert.deepStrictEqual(Object.keys(exposed), []);
+  });
+
+  test('foreign https page: electronAPI is NOT exposed', () => {
+    const { exposed } = runPreloadInSandbox(undefined, 'https://evil.example/login?redirect=/');
+    assert.strictEqual(exposed.electronAPI, undefined);
+  });
+
+  test('local app page (file:): electronAPI is exposed', () => {
+    const { exposed } = runPreloadInSandbox();
+    assert.strictEqual(typeof exposed.electronAPI, 'object');
+  });
+
+  test('remote page: F9 / F10 hotkeys still work (preload-internal IPC)', () => {
+    const { keydownListeners, sentMessages, baseIdx } = runPreloadInSandbox(
+      undefined,
+      REMOTE_PAGE_URL,
+    );
+    keydownListeners.forEach((h) => h({ key: 'F9' }));
+    keydownListeners.forEach((h) => h({ key: 'F10' }));
+    const channels = sentMessages.slice(baseIdx).map((m) => m.channel);
+    assert.ok(channels.includes('restart'));
+    assert.ok(channels.includes('switchNextProfile'));
+  });
+});
 
 describe('preload.js – API surface contract', () => {
   test('exposes exactly the expected electronAPI methods', () => {

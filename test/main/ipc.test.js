@@ -30,6 +30,7 @@ const {
   app,
   BrowserWindow,
   shell,
+  getShellOpenedUrls,
 } = require('../helpers/mock-electron');
 
 // ── Store mock ────────────────────────────────────────────────────────────────
@@ -111,9 +112,20 @@ function requireFreshIpc() {
   return require('../../src/main/ipc');
 }
 
-function makeEvent(win) {
+// Messages from the app's own pages carry a file: URL inside src/html/.
+const LOCAL_PAGE_URL = require('node:url')
+  .pathToFileURL(path.join(__dirname, '../../src/html/config.html'))
+  .toString();
+const LOCAL_FRAME = { url: LOCAL_PAGE_URL };
+const REMOTE_FRAME = { url: 'https://192.168.1.1/protect/dashboard/abc' };
+
+function localEvent() {
+  return { sender: {}, senderFrame: LOCAL_FRAME };
+}
+
+function makeEvent(win, frame = LOCAL_FRAME) {
   const wc = win ? win.webContents : { on: () => {} };
-  return { sender: wc, preventDefault: () => {} };
+  return { sender: wc, senderFrame: frame, preventDefault: () => {} };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -290,7 +302,7 @@ describe('ipc.js – handler implementations', () => {
     };
 
     mockStoreInstance._seed({ profiles: [{ id: 'x' }], init: true });
-    handlers['reset']();
+    handlers['reset'](localEvent());
 
     assert.strictEqual(mockStoreInstance._dump().profiles, undefined);
     assert.strictEqual(relaunchCalled, true);
@@ -305,7 +317,7 @@ describe('ipc.js – handler implementations', () => {
     app.quit = () => {
       order.push('quit');
     };
-    handlers['reset']();
+    handlers['reset'](localEvent());
     assert.deepStrictEqual(order, ['relaunch', 'quit']);
   });
 
@@ -323,7 +335,7 @@ describe('ipc.js – handler implementations', () => {
     app.quit = () => {
       order.push('quit');
     };
-    handlers['reset']();
+    handlers['reset'](localEvent());
     assert.deepStrictEqual(order, ['clearAll', 'relaunch', 'quit']);
   });
 
@@ -337,7 +349,7 @@ describe('ipc.js – handler implementations', () => {
     });
     app.relaunch = () => {};
     app.quit = () => {};
-    handlers['reset']();
+    handlers['reset'](localEvent());
     assert.deepStrictEqual(mockStoreInstance._dump(), {});
   });
 
@@ -437,45 +449,45 @@ describe('ipc.js – handler implementations', () => {
   test('restart: works without throwing when event has no sender (graceful fallback)', () => {
     app.relaunch = () => {};
     app.exit = () => {};
-    assert.doesNotThrow(() => handlers['restart']({}));
+    assert.doesNotThrow(() => handlers['restart'](localEvent()));
   });
 
   // ── configSave ───────────────────────────────────────────────────────────
 
   test('configSave: persists config object to store', () => {
     const cfg = { url: 'https://x', username: 'u', password: 'p' };
-    handlers['configSave']({}, cfg);
+    handlers['configSave'](localEvent(), cfg);
     assert.deepStrictEqual(mockStoreInstance.get('_config'), cfg);
   });
 
   test('configSave: overwrites existing config', () => {
     mockStoreInstance.set('_config', { url: 'old', username: 'old', password: 'old' });
     const newCfg = { url: 'new', username: 'new', password: 'new' };
-    handlers['configSave']({}, newCfg);
+    handlers['configSave'](localEvent(), newCfg);
     assert.deepStrictEqual(mockStoreInstance.get('_config'), newCfg);
   });
 
   test('configSave: accepts null payload without throwing', () => {
-    assert.doesNotThrow(() => handlers['configSave']({}, null));
+    assert.doesNotThrow(() => handlers['configSave'](localEvent(), null));
   });
 
   test('configSave: stores null explicitly (no silent drop)', () => {
-    handlers['configSave']({}, null);
+    handlers['configSave'](localEvent(), null);
     assert.strictEqual(mockStoreInstance.get('_config'), null);
   });
 
   test('configSave: accepts undefined payload without throwing', () => {
-    assert.doesNotThrow(() => handlers['configSave']({}, undefined));
+    assert.doesNotThrow(() => handlers['configSave'](localEvent(), undefined));
   });
 
   test('configSave: return value is undefined (no accidental return-value leak)', () => {
-    const result = handlers['configSave']({}, { url: 'u', username: 'u', password: 'p' });
+    const result = handlers['configSave'](localEvent(), { url: 'u', username: 'u', password: 'p' });
     assert.strictEqual(result, undefined);
   });
 
   test('configSave: stores complete object without stripping fields', () => {
     const cfg = { url: 'https://x', username: 'user', password: 'pw', extra: 'should-survive' };
-    handlers['configSave']({}, cfg);
+    handlers['configSave'](localEvent(), cfg);
     assert.deepStrictEqual(mockStoreInstance.get('_config'), cfg);
   });
 
@@ -484,24 +496,24 @@ describe('ipc.js – handler implementations', () => {
   test('configLoad: returns stored config', async () => {
     const cfg = { url: 'https://x', username: 'u', password: 'p' };
     mockStoreInstance.set('_config', cfg);
-    const result = await handleHandlers['configLoad']();
+    const result = await handleHandlers['configLoad'](localEvent());
     assert.deepStrictEqual(result, cfg);
   });
 
   test('configLoad: returns undefined when nothing stored', async () => {
-    const result = await handleHandlers['configLoad']();
+    const result = await handleHandlers['configLoad'](localEvent());
     assert.strictEqual(result, undefined);
   });
 
   test('configLoad: returns a Promise', () => {
-    const result = handleHandlers['configLoad']();
+    const result = handleHandlers['configLoad'](localEvent());
     assert.strictEqual(typeof result.then, 'function');
   });
 
   test('configLoad: returned object contains url, username, password fields', async () => {
     const cfg = { url: 'https://x', username: 'u', password: 'p' };
     mockStoreInstance.set('_config', cfg);
-    const result = await handleHandlers['configLoad']();
+    const result = await handleHandlers['configLoad'](localEvent());
     assert.ok('url' in result, 'result must have field "url"');
     assert.ok('username' in result, 'result must have field "username"');
     assert.ok('password' in result, 'result must have field "password"');
@@ -510,7 +522,7 @@ describe('ipc.js – handler implementations', () => {
   test('configLoad: field values match exactly (no mapping drift)', async () => {
     const cfg = { url: 'https://exact', username: 'exactUser', password: 'exactPw' };
     mockStoreInstance.set('_config', cfg);
-    const result = await handleHandlers['configLoad']();
+    const result = await handleHandlers['configLoad'](localEvent());
     assert.strictEqual(result.url, 'https://exact');
     assert.strictEqual(result.username, 'exactUser');
     assert.strictEqual(result.password, 'exactPw');
@@ -532,7 +544,7 @@ describe('ipc.js – handler implementations', () => {
 
   test('openConfig: does nothing when no window found for sender', () => {
     BrowserWindow.fromWebContents = () => null;
-    assert.doesNotThrow(() => handlers['openConfig']({ sender: {} }));
+    assert.doesNotThrow(() => handlers['openConfig']({ sender: {}, senderFrame: LOCAL_FRAME }));
   });
 
   test("openConfig: does NOT call show() – that is the tray handler's responsibility", () => {
@@ -555,22 +567,39 @@ describe('ipc.js – handler implementations', () => {
     require('../helpers/mock-electron').electronMock.shell.openExternal = (url) => {
       openedUrl = url;
     };
-    handlers['openExternal']({}, 'https://example.com');
+    handlers['openExternal'](localEvent(), 'https://example.com');
     assert.strictEqual(openedUrl, 'https://example.com');
   });
 
-  test('openExternal: passes empty string to shell.openExternal without throwing', () => {
+  test('openExternal: empty string is refused (never reaches shell.openExternal)', () => {
     let openedUrl = 'NOT_CALLED';
     require('../helpers/mock-electron').electronMock.shell.openExternal = (url) => {
       openedUrl = url;
     };
-    assert.doesNotThrow(() => handlers['openExternal']({}, ''));
-    assert.strictEqual(openedUrl, '');
+    assert.doesNotThrow(() => handlers['openExternal'](localEvent(), ''));
+    assert.strictEqual(openedUrl, 'NOT_CALLED');
   });
+
+  for (const url of [
+    'http://example.com',
+    'file:///C:/Windows/System32/calc.exe',
+    'smb://attacker/share/payload.exe',
+    'ms-msdt:/id PCWDiagnostic',
+    'javascript:alert(1)',
+  ]) {
+    test(`openExternal: non-https URL is refused – ${url}`, () => {
+      let opened = false;
+      require('../helpers/mock-electron').electronMock.shell.openExternal = () => {
+        opened = true;
+      };
+      handlers['openExternal'](localEvent(), url);
+      assert.strictEqual(opened, false);
+    });
+  }
 
   test('openExternal: passes null without throwing', () => {
     require('../helpers/mock-electron').electronMock.shell.openExternal = () => {};
-    assert.doesNotThrow(() => handlers['openExternal']({}, null));
+    assert.doesNotThrow(() => handlers['openExternal'](localEvent(), null));
   });
 
   // ── toggleFullscreen ─────────────────────────────────────────────────────
@@ -596,7 +625,9 @@ describe('ipc.js – handler implementations', () => {
 
   test('toggleFullscreen: does nothing when no window found', () => {
     BrowserWindow.fromWebContents = () => null;
-    assert.doesNotThrow(() => handlers['toggleFullscreen']({ sender: {} }));
+    assert.doesNotThrow(() =>
+      handlers['toggleFullscreen']({ sender: {}, senderFrame: LOCAL_FRAME }),
+    );
   });
 
   // ── fullscreenGet ──────────────────────────────────────────────────────────
@@ -613,7 +644,10 @@ describe('ipc.js – handler implementations', () => {
 
   test('fullscreenGet: returns false when no window is found for the sender', async () => {
     BrowserWindow.fromWebContents = () => null;
-    assert.strictEqual(await handleHandlers['fullscreenGet']({ sender: {} }), false);
+    assert.strictEqual(
+      await handleHandlers['fullscreenGet']({ sender: {}, senderFrame: LOCAL_FRAME }),
+      false,
+    );
   });
 
   test('fullscreenGet: returns a Promise', () => {
@@ -626,17 +660,17 @@ describe('ipc.js – handler implementations', () => {
   test('profilesLoad: returns profiles array', async () => {
     const profiles = [{ id: 'p1', name: 'P1', url: 'u1', username: '', password: '' }];
     mockStoreInstance.set('profiles', profiles);
-    const result = await handleHandlers['profilesLoad']();
+    const result = await handleHandlers['profilesLoad'](localEvent());
     assert.deepStrictEqual(result, profiles);
   });
 
   test('profilesLoad: returns empty array when nothing stored', async () => {
-    const result = await handleHandlers['profilesLoad']();
+    const result = await handleHandlers['profilesLoad'](localEvent());
     assert.deepStrictEqual(result, []);
   });
 
   test('profilesLoad: returns a Promise', () => {
-    const result = handleHandlers['profilesLoad']();
+    const result = handleHandlers['profilesLoad'](localEvent());
     assert.strictEqual(typeof result.then, 'function');
   });
 
@@ -645,7 +679,7 @@ describe('ipc.js – handler implementations', () => {
       { id: 'p1', name: 'P1', url: 'https://cam1', username: 'u1', password: 'pw1' },
     ];
     mockStoreInstance.set('profiles', profiles);
-    const result = await handleHandlers['profilesLoad']();
+    const result = await handleHandlers['profilesLoad'](localEvent());
     assert.ok(Array.isArray(result), 'result must be an array');
     const [p] = result;
     assert.ok('id' in p, 'profile must have "id"');
@@ -660,7 +694,7 @@ describe('ipc.js – handler implementations', () => {
       { id: 'x99', name: 'Test', url: 'https://t', username: 'usr', password: 'pw' },
     ];
     mockStoreInstance.set('profiles', profiles);
-    const [p] = await handleHandlers['profilesLoad']();
+    const [p] = await handleHandlers['profilesLoad'](localEvent());
     assert.strictEqual(p.id, 'x99');
     assert.strictEqual(p.name, 'Test');
     assert.strictEqual(p.url, 'https://t');
@@ -672,12 +706,12 @@ describe('ipc.js – handler implementations', () => {
 
   test('profilesSave: persists profiles array', () => {
     const profiles = [{ id: 'x', name: 'X', url: 'u', username: '', password: '' }];
-    handlers['profilesSave']({}, profiles);
+    handlers['profilesSave'](localEvent(), profiles);
     assert.deepStrictEqual(mockStoreInstance.get('profiles', []), profiles);
   });
 
   test('profilesSave: persists empty array', () => {
-    handlers['profilesSave']({}, []);
+    handlers['profilesSave'](localEvent(), []);
     assert.deepStrictEqual(mockStoreInstance.get('profiles', null), []);
   });
 
@@ -686,7 +720,7 @@ describe('ipc.js – handler implementations', () => {
       { id: 'old', name: 'Old', url: 'u', username: '', password: '' },
     ]);
     const newProfiles = [{ id: 'new', name: 'New', url: 'u2', username: '', password: '' }];
-    handlers['profilesSave']({}, newProfiles);
+    handlers['profilesSave'](localEvent(), newProfiles);
     assert.deepStrictEqual(mockStoreInstance.get('profiles'), newProfiles);
   });
 
@@ -694,35 +728,35 @@ describe('ipc.js – handler implementations', () => {
 
   test('activeProfileGet: returns stored active profile ID', async () => {
     mockStoreInstance.set('activeProfileId', 'active-1');
-    const result = await handleHandlers['activeProfileGet']();
+    const result = await handleHandlers['activeProfileGet'](localEvent());
     assert.strictEqual(result, 'active-1');
   });
 
   test('activeProfileGet: returns undefined when not set', async () => {
-    const result = await handleHandlers['activeProfileGet']();
+    const result = await handleHandlers['activeProfileGet'](localEvent());
     assert.strictEqual(result, undefined);
   });
 
   // ── activeProfileSet ──────────────────────────────────────────────────────
 
   test('activeProfileSet: stores the given ID', () => {
-    handlers['activeProfileSet']({}, 'new-id');
+    handlers['activeProfileSet'](localEvent(), 'new-id');
     assert.strictEqual(mockStoreInstance.get('activeProfileId'), 'new-id');
   });
 
   test('activeProfileSet: overwrites existing active ID', () => {
     mockStoreInstance.set('activeProfileId', 'old-id');
-    handlers['activeProfileSet']({}, 'updated-id');
+    handlers['activeProfileSet'](localEvent(), 'updated-id');
     assert.strictEqual(mockStoreInstance.get('activeProfileId'), 'updated-id');
   });
 
   test('activeProfileSet with null: passes null to store (no guard)', () => {
-    handlers['activeProfileSet']({}, null);
+    handlers['activeProfileSet'](localEvent(), null);
     assert.strictEqual(mockStoreInstance.get('activeProfileId'), null);
   });
 
   test('activeProfileSet with undefined: passes undefined to store', () => {
-    handlers['activeProfileSet']({}, undefined);
+    handlers['activeProfileSet'](localEvent(), undefined);
     assert.strictEqual(mockStoreInstance.get('activeProfileId'), undefined);
   });
 
@@ -730,53 +764,53 @@ describe('ipc.js – handler implementations', () => {
 
   test('startupProfileGet: returns stored startup profile ID', async () => {
     mockStoreInstance.set('startupProfileId', 'startup-42');
-    const result = await handleHandlers['startupProfileGet']();
+    const result = await handleHandlers['startupProfileGet'](localEvent());
     assert.strictEqual(result, 'startup-42');
   });
 
   test('startupProfileGet: returns undefined when not set', async () => {
-    const result = await handleHandlers['startupProfileGet']();
+    const result = await handleHandlers['startupProfileGet'](localEvent());
     assert.strictEqual(result, undefined);
   });
 
   // ── startupProfileSet ─────────────────────────────────────────────────────
 
   test('startupProfileSet: stores a valid ID', () => {
-    handlers['startupProfileSet']({}, 'new-startup');
+    handlers['startupProfileSet'](localEvent(), 'new-startup');
     assert.strictEqual(mockStoreInstance.get('startupProfileId'), 'new-startup');
   });
 
   test('startupProfileSet with null: deletes startup profile ID', () => {
     mockStoreInstance.set('startupProfileId', 'existing');
-    handlers['startupProfileSet']({}, null);
+    handlers['startupProfileSet'](localEvent(), null);
     assert.strictEqual(mockStoreInstance.has('startupProfileId'), false);
   });
 
   test('startupProfileSet with undefined: deletes startup profile ID', () => {
     mockStoreInstance.set('startupProfileId', 'existing');
-    handlers['startupProfileSet']({}, undefined);
+    handlers['startupProfileSet'](localEvent(), undefined);
     assert.strictEqual(mockStoreInstance.has('startupProfileId'), false);
   });
 
   test('startupProfileSet with 0: deletes startup profile ID (falsy)', () => {
     mockStoreInstance.set('startupProfileId', 'existing');
-    handlers['startupProfileSet']({}, 0);
+    handlers['startupProfileSet'](localEvent(), 0);
     assert.strictEqual(mockStoreInstance.has('startupProfileId'), false);
   });
 
   test('startupProfileSet with empty string: deletes startup profile ID (falsy)', () => {
     mockStoreInstance.set('startupProfileId', 'existing');
-    handlers['startupProfileSet']({}, '');
+    handlers['startupProfileSet'](localEvent(), '');
     assert.strictEqual(mockStoreInstance.has('startupProfileId'), false);
   });
 
   test('startupProfileSet with positive number (truthy): stores the value', () => {
-    handlers['startupProfileSet']({}, 1);
+    handlers['startupProfileSet'](localEvent(), 1);
     assert.strictEqual(mockStoreInstance.get('startupProfileId'), 1);
   });
 
   test('startupProfileSet with true (truthy): stores true', () => {
-    handlers['startupProfileSet']({}, true);
+    handlers['startupProfileSet'](localEvent(), true);
     assert.strictEqual(mockStoreInstance.get('startupProfileId'), true);
   });
 
@@ -814,7 +848,9 @@ describe('ipc.js – handler implementations', () => {
 
   test('switchNextProfile: does nothing when no window found for sender', () => {
     BrowserWindow.fromWebContents = () => null;
-    assert.doesNotThrow(() => handlers['switchNextProfile']({ sender: {} }));
+    assert.doesNotThrow(() =>
+      handlers['switchNextProfile']({ sender: {}, senderFrame: LOCAL_FRAME }),
+    );
   });
 
   test('switchNextProfile: loads config.html for exactly 1 profile (boundary)', () => {
@@ -924,7 +960,9 @@ describe('ipc.js – handler implementations', () => {
   test('launchProfile: does nothing when no window found for sender', () => {
     BrowserWindow.fromWebContents = () => null;
     mockStoreInstance.set('profiles', [{ id: 'p1', name: 'P1', url: 'u1' }]);
-    assert.doesNotThrow(() => handlers['launchProfile']({ sender: {} }, 'p1'));
+    assert.doesNotThrow(() =>
+      handlers['launchProfile']({ sender: {}, senderFrame: LOCAL_FRAME }, 'p1'),
+    );
   });
 
   test('launchProfile: does nothing when profiles array is empty', () => {
@@ -1176,5 +1214,150 @@ describe('ipc.js – registerFullscreenWatcher (main → renderer push)', () => 
     registerFullscreenWatcher(orphan);
     orphan._fullscreen = true;
     assert.doesNotThrow(() => orphan.emit('enter-full-screen'));
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TRUST BOUNDARY
+// Privileged channels only answer to the app's own local pages. The remote
+// Unifi Protect page (or anything injected into it) must be refused.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('ipc.js – trust boundary (remote page vs local pages)', () => {
+  let win;
+  let handlers;
+  let handleHandlers;
+  const PROFILE = {
+    id: 'p1',
+    name: 'Home',
+    url: 'https://192.168.1.1/protect/dashboard/abc',
+    username: 'viewer',
+    password: 's3cret',
+  };
+
+  function remoteEvent(frame = REMOTE_FRAME) {
+    return makeEvent(win, frame);
+  }
+
+  beforeEach(() => {
+    mockStoreInstance = new MockStore();
+    mockStoreInstance.set('profiles', [PROFILE]);
+    mockStoreInstance.set('_config', PROFILE);
+    trayUpdateCalls = [];
+    resetElectronMocks();
+    installElectronMock();
+    installMocks();
+    const { registerIpcHandlers } = requireFreshIpc();
+    registerIpcHandlers();
+    handlers = getIpcMainHandlers();
+    handleHandlers = getIpcMainHandleHandlers();
+
+    win = new BrowserWindow({ width: 800, height: 600 });
+    BrowserWindow.fromWebContents = (wc) => (wc === win.webContents ? win : null);
+  });
+
+  afterEach(() => {
+    uninstallMocks();
+    uninstallElectronMock();
+  });
+
+  for (const channel of [
+    'profilesLoad',
+    'activeProfileGet',
+    'startupProfileGet',
+    'startupSettingsGet',
+    'displaysGet',
+  ]) {
+    test(`${channel}: remote page gets nothing`, async () => {
+      assert.strictEqual(await handleHandlers[channel](remoteEvent()), undefined);
+    });
+  }
+
+  test('profilesLoad: local page still gets the profiles', async () => {
+    assert.deepStrictEqual(await handleHandlers['profilesLoad'](makeEvent(win)), [PROFILE]);
+  });
+
+  test('profilesSave: remote page cannot overwrite profiles', () => {
+    handlers['profilesSave'](remoteEvent(), [{ ...PROFILE, url: 'https://evil.example/' }]);
+    assert.deepStrictEqual(mockStoreInstance.get('profiles'), [PROFILE]);
+  });
+
+  test('configSave / activeProfileSet / startupSettingsSet: remote page is refused', () => {
+    handlers['configSave'](remoteEvent(), { url: 'https://evil.example/' });
+    handlers['activeProfileSet'](remoteEvent(), 'other');
+    handlers['startupSettingsSet'](remoteEvent(), { fullscreen: true });
+    assert.deepStrictEqual(mockStoreInstance.get('_config'), PROFILE);
+    assert.strictEqual(mockStoreInstance.get('activeProfileId'), undefined);
+    assert.strictEqual(mockStoreInstance.get('startupSettings'), undefined);
+  });
+
+  test('reset: remote page cannot wipe the store', () => {
+    handlers['reset'](remoteEvent());
+    assert.deepStrictEqual(mockStoreInstance.get('profiles'), [PROFILE]);
+  });
+
+  test('openExternal / openLogFile / openDevTools: remote page is refused', () => {
+    let devTools = false;
+    win.webContents.openDevTools = () => {
+      devTools = true;
+    };
+    handlers['openExternal'](remoteEvent(), 'https://example.com');
+    handlers['openLogFile'](remoteEvent(), 'C:\\Windows\\System32\\calc.exe');
+    handlers['openDevTools'](remoteEvent());
+    assert.deepStrictEqual(getShellOpenedUrls(), []);
+    assert.strictEqual(devTools, false);
+  });
+
+  test('launchProfile / openConfig: remote page cannot navigate the window', () => {
+    handlers['launchProfile'](remoteEvent(), 'p1');
+    handlers['openConfig'](remoteEvent());
+    assert.strictEqual(win._url, null);
+    assert.strictEqual(win._file, null);
+  });
+
+  test('openLogFile: renderer-supplied path is ignored even from a local page', () => {
+    handlers['openLogFile'](makeEvent(win), 'C:\\Windows\\System32\\calc.exe');
+    assert.ok(!getShellOpenedUrls().includes('C:\\Windows\\System32\\calc.exe'));
+  });
+
+  test('a sub-frame with no URL / a null senderFrame is refused', async () => {
+    assert.strictEqual(await handleHandlers['profilesLoad'](makeEvent(win, null)), undefined);
+    assert.strictEqual(await handleHandlers['profilesLoad'](makeEvent(win, {})), undefined);
+  });
+
+  test('a file: URL outside the app html directory is refused', async () => {
+    const outside = require('node:url').pathToFileURL('/tmp/evil.html').toString();
+    assert.strictEqual(
+      await handleHandlers['profilesLoad'](makeEvent(win, { url: outside })),
+      undefined,
+    );
+  });
+
+  test('configLoad: profile origin gets the full profile incl. password (auto-login)', async () => {
+    const cfg = await handleHandlers['configLoad'](remoteEvent());
+    assert.strictEqual(cfg.password, 's3cret');
+  });
+
+  test('configLoad: a foreign origin gets the profile WITHOUT the password', async () => {
+    const cfg = await handleHandlers['configLoad'](
+      remoteEvent({ url: 'https://evil.example/login?redirect=/' }),
+    );
+    assert.strictEqual(cfg.url, PROFILE.url);
+    assert.strictEqual(cfg.username, PROFILE.username);
+    assert.ok(!('password' in cfg));
+  });
+
+  test('configLoad: same host on a different port is a foreign origin', async () => {
+    const cfg = await handleHandlers['configLoad'](
+      remoteEvent({ url: 'https://192.168.1.1:8443/login' }),
+    );
+    assert.ok(!('password' in cfg));
+  });
+
+  test('remote-allowed channels still work from the Protect page', async () => {
+    win._fullscreen = true;
+    assert.strictEqual(await handleHandlers['fullscreenGet'](remoteEvent()), true);
+    assert.doesNotThrow(() => handlers['switchNextProfile'](remoteEvent()));
+    assert.ok(win._file && win._file.endsWith('config.html'));
   });
 });

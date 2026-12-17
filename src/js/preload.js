@@ -89,7 +89,13 @@ const ipc = {
   on: (channel, callback) => ipcRenderer.on(channel, callback),
 };
 
-contextBridge.exposeInMainWorld('electronAPI', {
+// The bridge is only exposed to the app's own local pages (file:). The remote
+// Unifi Protect page – and any script injected into it – must not be able to read
+// stored profiles/passwords or reach shell/DevTools. The main process enforces the
+// same boundary per IPC channel (src/main/ipc-guard.js).
+const isLocalAppPage = typeof document !== 'undefined' && document.URL.startsWith('file:');
+
+const electronAPI = {
   /** Clears all saved settings. */
   reset: () => ipc.send('reset'),
   /** Relaunches the application. */
@@ -139,9 +145,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * Used by profile-select.html to avoid the restart→select loop.
    */
   launchProfile: (id) => ipc.send('launchProfile', id),
-});
+};
 
-console.log('[upv] preload initialised – IPC bridge exposed to renderer');
+if (isLocalAppPage) contextBridge.exposeInMainWorld('electronAPI', electronAPI);
+
+console.log(
+  isLocalAppPage
+    ? '[upv] preload initialised – IPC bridge exposed to local page'
+    : '[upv] preload initialised – remote page, IPC bridge not exposed',
+);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // § Keyboard shortcuts
