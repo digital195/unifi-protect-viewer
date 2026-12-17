@@ -207,7 +207,15 @@ async function startLiveviewAutomation() {
     return;
   }
 
-  // Redirect if we landed on an unexpected page
+  // Never automate (and never type credentials into) a page outside the
+  // configured Protect origin – redirect back and stop here.
+  if (!isConfiguredOrigin(config.url)) {
+    console.log('[upv] foreign origin – redirecting to configured liveview:', config.url);
+    window.location.href = config.url;
+    return;
+  }
+
+  // Same origin, but an unexpected page (not the liveview, not the login) → redirect
   if (!currentUrlIncludes(config.url) && !currentUrlIncludes('login?redirect')) {
     console.log('[upv] unexpected URL – redirecting to configured liveview:', config.url);
     window.location.href = config.url;
@@ -354,6 +362,19 @@ function waitUntil(condition, timeoutMs = 60_000, intervalMs = 100) {
 /** Returns `true` when `elements` is non-empty. */
 function hasElements(elements) {
   return elements.length > 0;
+}
+
+/**
+ * Returns `true` when the current page is on the same origin as `configuredUrl`.
+ * @param {string} configuredUrl
+ * @returns {boolean}
+ */
+function isConfiguredOrigin(configuredUrl) {
+  try {
+    return new URL(document.URL).origin === new URL(configuredUrl).origin;
+  } catch (_) {
+    return false;
+  }
 }
 
 /** Returns `true` when the current page URL contains `urlPart`. */
